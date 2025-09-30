@@ -50,6 +50,9 @@ pub struct Resampler {
     // When feature "rubato" is enabled we keep an optional boxed high-quality resampler behind the scenes.
     #[cfg(feature = "rubato")]
     inner_rubato: Option<rubato::SincFixedIn<f32>>,
+
+    // Add a buffer to store leftover samples from the previous call to `process`.
+    leftover: Vec<f32>,
 }
 
 impl fmt::Debug for Resampler {
@@ -110,6 +113,7 @@ impl Resampler {
                 ratio,
                 inner_rubato: Some(inner),
                 chunk_size,
+                leftover: Vec::new(),
             })
         }
 
@@ -120,7 +124,8 @@ impl Resampler {
                 out_rate,
                 t: 0.0,
                 ratio,
-                chunk_size
+                chunk_size,
+                leftover: Vec::new(),
             })
         }
     }
@@ -171,6 +176,7 @@ impl Resampler {
     /// Reset streaming state (e.g. when starting a new stream or after a discontinuity).
     pub fn reset(&mut self) {
         self.t = 0.0;
+        self.leftover.clear();
 
         #[cfg(feature = "rubato")]
         {
@@ -198,21 +204,27 @@ impl Resampler {
     /// stream; internal state will ensure continuity across buffer boundaries.
     pub fn process(&mut self, input: &[f32]) -> Result<Vec<f32>> {
         
+        // Prepend leftover samples to the input buffer
+        let mut full_input = self.leftover.clone();
+        full_input.extend_from_slice(input);
+
         // Estimate output size and pre-allocate
         let est_len = ((input.len() as f64) * self.ratio).ceil() as usize + 2;
         let mut out_buf = Vec::with_capacity(est_len);
         
         // Process in chunks
-        for chunk in input.chunks(self.chunk_size) {
-            // TODO: Store and reuse on next call to process
+        self.leftover.clear();
+        for chunk in full_input.chunks(self.chunk_size) {
             // TODO: Add flush mechanism
-            if chunk.len() < self.chunk_size {
-                continue;
+            if chunk.len() >= self.chunk_size {
+                let output = self.process_chunk(chunk)?;
+                out_buf.extend_from_slice(&output);
+            } else {
+                self.leftover.extend_from_slice(chunk);
             }
-            let output = self.process_chunk(chunk)?;
-            out_buf.extend_from_slice(&output);
         }
-        return Ok(out_buf);
+
+        Ok(out_buf)
     }
 
     fn process_chunk(&mut self, input: &[f32]) -> Result<Vec<f32>> {
@@ -328,6 +340,8 @@ mod tests {
             let t = i as f32 / in_rate as f32;
             buf.push((2.0 * std::f32::consts::PI * freq * t).sin());
         }
+
+        // Process using the resampler
         let out = r.process(&buf).unwrap();
 
         // Check expected length
@@ -370,6 +384,53 @@ mod tests {
         }
         writer.finalize().unwrap();
         println!("Resampled {:?} -> {:?}", in_path, out_path);
+    }
+
+    #[test]
+    fn continuity_between_multiple_process_calls() {
+        let (in_rate, out_rate) = (8000, 5000);
+        let mut r = Resampler::new(in_rate, out_rate).unwrap();
+        
+        // Create a 17 Hz sine sampled at 8000 Hz for 8000 samples (1 second)
+        let n = 8000usize;
+        let freq = 17.0f32;
+        let mut input = Vec::with_capacity(n);
+        for i in 0..n {
+            let t = i as f32 / in_rate as f32;
+            input.push((2.0 * std::f32::consts::PI * freq * t).sin());
+        }
+
+        // Process all at once
+        let out_all = r.process(&input).unwrap();
+        
+        // Process in chunks of 800 samples
+        r.reset();
+        let est_len = ((input.len() as f64) * r.ratio).ceil() as usize + 2;
+        let mut out_buf_800 = Vec::with_capacity(est_len);
+        for chunk in input.chunks(800) {
+            let out = r.process(chunk).unwrap();
+            out_buf_800.extend_from_slice(&out);
+        }
+
+        // Process in chunks of 500 samples
+        r.reset();
+        let mut out_buf_500 = Vec::with_capacity(est_len);
+        for chunk in input.chunks(500) {
+            let out = r.process(chunk).unwrap();
+            out_buf_500.extend_from_slice(&out);
+        }
+
+        // Compare results
+        let tol = 1e-5;
+        assert_eq!(out_all.len(), out_buf_800.len());
+        assert_eq!(out_all.len(), out_buf_500.len());
+        for i in 0..out_all.len() {
+            let v_all = out_all[i];
+            let v_800 = out_buf_800[i];
+            let v_500 = out_buf_500[i];
+            assert!((v_all - v_800).abs() < tol, "mismatch at {}: {} vs {}", i, v_all, v_800);
+            assert!((v_all - v_500).abs() < tol, "mismatch at {}: {} vs {}", i, v_all, v_500);
+        }
     }
 
 }
