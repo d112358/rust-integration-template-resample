@@ -1,0 +1,24 @@
+[package]
+name = "resampler-core"
+version = "0.1.0"
+edition = "2021"
+description = "Core resampling algorithm crate for the Rust resampler integration template"
+license = "MIT"
+repository = "https://github.com/d112358/rust-integration-template-imgconv"
+
+[lib]
+name = "resampler_core"
+path = "src/lib.rs"
+
+[features]
+# Default is lightweight linear interpolator.
+# Enable "rubato" to use the rubato crate for high-quality sinc resampling.
+default = []
+rubato = ["dep:rubato"]
+
+[dependencies]
+thiserror = "1"
+rubato = { version = "0.14", optional = true }
+
+[dev-dependencies]
+hound = "3"

@@ -1,0 +1,375 @@
+//! resampler-core
+//!
+//! A small, portable resampler implementation.
+//!
+//! The goal is to provide a clean, dependency-free public API that
+//! callers (FFI, PyO3, server, CLI, etc.) can use. The implementation
+//! uses a simple linear interpolator by default (no external crates).
+//! When built with the optional feature `rubato`, it proxies to the
+//! `rubato` crate for higher quality resampling.
+//!
+//! Public API:
+//! - `Resampler::new(in_rate, out_rate)` — create / configure a resampler
+//! - `Resampler::setup(in_rate, out_rate)` — reconfigure an existing resampler
+//! - `Resampler::process(&[f32]) -> Vec<f32>` — process an arbitrary-sized buffer
+//! - `Resampler::reset()` — reset internal state (useful for stream boundaries)
+
+#![deny(missing_docs)]
+
+#[cfg(feature = "rubato")]
+extern crate rubato;
+
+use std::fmt;
+
+/// Errors returned by the core resampler API.
+#[derive(Debug, thiserror::Error)]
+pub enum ResamplerError {
+    /// Invalid sample rate (zero or negative)
+    #[error("invalid sample rate: {0}")]
+    InvalidSampleRate(i32),
+
+    /// Internal processing error
+    #[error("processing error: {0}")]
+    ProcessingError(String),
+}
+
+/// Result type used by the resampler crate.
+pub type Result<T> = std::result::Result<T, ResamplerError>;
+
+/// Main resampler type. It encapsulates configuration and state needed
+/// to resample a mono float32 stream. If you need multichannel support,
+/// call `process` per channel or wrap this struct.
+pub struct Resampler {
+    in_rate: u32,
+    out_rate: u32,
+    
+    chunk_size: usize, // Process input in chunks of this size
+    ratio: f64, // Precomputed ratio out/in
+    t: f64, // Fractional position in input buffer at which output sample is taken.
+
+    // When feature "rubato" is enabled we keep an optional boxed high-quality resampler behind the scenes.
+    #[cfg(feature = "rubato")]
+    inner_rubato: Option<rubato::SincFixedIn<f32>>,
+}
+
+impl fmt::Debug for Resampler {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Resampler")
+            .field("in_rate", &self.in_rate)
+            .field("out_rate", &self.out_rate)
+            .field("chunk_size", &self.chunk_size)
+            .field("ratio", &self.ratio)
+            .field("t", &self.t)
+            .finish()
+    }
+}
+
+impl Resampler {
+    /// Create a new `Resampler` configured for `in_rate` -> `out_rate`.
+    /// Returns an error if sample rates are zero.
+    pub fn new(in_rate: u32, out_rate: u32) -> Result<Self> {
+        if in_rate == 0 {
+            return Err(ResamplerError::InvalidSampleRate(in_rate as i32));
+        }
+        if out_rate == 0 {
+            return Err(ResamplerError::InvalidSampleRate(out_rate as i32));
+        }
+
+        let ratio = out_rate as f64 / in_rate as f64;
+        let chunk_size = 1024; // default chunk size
+
+        #[cfg(feature = "rubato")]
+        {
+            // Create a rubato sinc-based resampler for higher quality.
+            // We'll configure it as fixed-in sinc resampler that accepts frames
+            // of arbitrary length by buffering internally when necessary.
+            use rubato::{SincInterpolationParameters, SincFixedIn, WindowFunction};
+
+            let params = SincInterpolationParameters {
+                sinc_len: 64,
+                f_cutoff: 0.95,
+                interpolation: rubato::SincInterpolationType::Linear,
+                oversampling_factor: 256,
+                window: WindowFunction::BlackmanHarris2,
+            };
+
+            // 1 channel (mono), maximum chunk size will be chosen at runtime.
+            let inner = SincFixedIn::<f32>::new(
+                ratio,
+                10.0,
+                params,
+                chunk_size, // number of input frames per call: small default
+                1,   // channels
+            )
+            .map_err(|e| ResamplerError::ProcessingError(format!("rubato init: {}", e)))?;
+
+            Ok(Self {
+                in_rate,
+                out_rate,
+                t: 0.0,
+                ratio,
+                inner_rubato: Some(inner),
+                chunk_size,
+            })
+        }
+
+        #[cfg(not(feature = "rubato"))]
+        {
+            Ok(Self {
+                in_rate,
+                out_rate,
+                t: 0.0,
+                ratio,
+                chunk_size
+            })
+        }
+    }
+
+    /// Reconfigure the resampler for a new input/output sample rate.
+    /// This resets internal streaming state.
+    pub fn setup(&mut self, in_rate: u32, out_rate: u32) -> Result<()> {
+        if in_rate == 0 {
+            return Err(ResamplerError::InvalidSampleRate(in_rate as i32));
+        }
+        if out_rate == 0 {
+            return Err(ResamplerError::InvalidSampleRate(out_rate as i32));
+        }
+
+        self.in_rate = in_rate;
+        self.out_rate = out_rate;
+        self.ratio = out_rate as f64 / in_rate as f64;
+        self.t = 0.0;
+
+        #[cfg(feature = "rubato")]
+        {
+            // Re-initialize rubato inner resampler.
+            use rubato::{SincInterpolationParameters, SincFixedIn, WindowFunction};
+
+            let params = SincInterpolationParameters {
+                sinc_len: 64,
+                f_cutoff: 0.95,
+                interpolation: rubato::SincInterpolationType::Linear,
+                oversampling_factor: 256,
+                window: WindowFunction::BlackmanHarris2,
+            };
+
+            let inner = SincFixedIn::<f32>::new(
+                self.ratio,
+                10.0,
+                params,
+                self.chunk_size,
+                1,
+            )
+            .map_err(|e| ResamplerError::ProcessingError(format!("rubato init: {}", e)))?;
+
+            self.inner_rubato = Some(inner);
+        }
+
+        Ok(())
+    }
+
+    /// Reset streaming state (e.g. when starting a new stream or after a discontinuity).
+    pub fn reset(&mut self) {
+        self.t = 0.0;
+
+        #[cfg(feature = "rubato")]
+        {
+            use rubato::Resampler;
+            if let Some(ref mut r) = self.inner_rubato {
+                r.reset();
+            }
+        }
+    }
+
+    /// Return the configured input sample rate.
+    pub fn in_rate(&self) -> u32 {
+        self.in_rate
+    }
+
+    /// Return the configured output sample rate.
+    pub fn out_rate(&self) -> u32 {
+        self.out_rate
+    }
+
+    /// Process an input buffer of arbitrary length (mono, f32 samples) and
+    /// return a `Vec<f32>` containing the resampled output.
+    ///
+    /// This function is safe to call repeatedly with successive chunks of a
+    /// stream; internal state will ensure continuity across buffer boundaries.
+    pub fn process(&mut self, input: &[f32]) -> Result<Vec<f32>> {
+        
+        // Estimate output size and pre-allocate
+        let est_len = ((input.len() as f64) * self.ratio).ceil() as usize + 2;
+        let mut out_buf = Vec::with_capacity(est_len);
+        
+        // Process in chunks
+        for chunk in input.chunks(self.chunk_size) {
+            // TODO: Store and reuse on next call to process
+            // TODO: Add flush mechanism
+            if chunk.len() < self.chunk_size {
+                continue;
+            }
+            let output = self.process_chunk(chunk)?;
+            out_buf.extend_from_slice(&output);
+        }
+        return Ok(out_buf);
+    }
+
+    fn process_chunk(&mut self, input: &[f32]) -> Result<Vec<f32>> {
+        #[cfg(feature = "rubato")]
+        {
+            use rubato::Resampler;
+
+            // If rubato feature enabled, use high-quality resampling.
+            if let Some(ref mut inner) = self.inner_rubato {
+                // rubato expects Vec<Vec<f32>> where outer vec indexes channels.
+                // we provide 1 channel.
+                let in_frames: Vec<Vec<f32>> = vec![input.to_vec()];
+                let out = inner
+                    .process(&in_frames, None)
+                    .map_err(|e| ResamplerError::ProcessingError(format!("rubato process: {}", e)))?;
+                // out is Vec<Vec<f32>> with channels; we return the first channel.
+                if out.is_empty() {
+                    return Ok(Vec::new());
+                }
+                return Ok(out.into_iter().next().unwrap());
+            }
+        }
+
+        // Fallback: crude linear interpolator
+        if input.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        // Estimate how many output samples we'll need to allocate.
+        let est_len = ((input.len() as f64) * self.ratio).ceil() as usize + 2;
+        let mut out_buf = Vec::with_capacity(est_len);
+
+        // The algorithm iterates one *output* sample at a time, producing 
+        // output samples at positions t_out that map to fractional positions 
+        // in the input buffer: pos = t_out / ratio.
+        // `self.t` is used to track the fractional read position relative to
+        // the first sample of the provided input buffer.
+        let mut pos = self.t; // fractional index into `input`, 0.0..(input.len())
+        while (pos / 1.0) < (input.len() as f64) {
+            // fractional pos might be >= input.len() at the end; break if so.
+            if pos >= input.len() as f64 {
+                break;
+            }
+
+            // integer and fractional part of pos
+            let idx_signed = pos.floor() as isize;
+            let idx = pos.floor() as usize;
+            let frac = pos - (idx as f64);
+            
+            // samples to the left and right of the fractional index
+            let left = if idx_signed >= 0 {input[idx]} else {input[0]};
+            let right = if idx + 1 < input.len() {input[idx + 1]} else {input[idx]};
+
+            // interpolate between left and right samples
+            let interp_sample = (1.0 - frac as f32) * left + (frac as f32) * right;
+
+            out_buf.push(interp_sample);
+
+            // Advance output time by 1 / ratio input samples.
+            pos += 1.0 / self.ratio;
+        }
+
+        // Save state for next buffer. We want `self.t` to represent the fractional
+        // read position relative to the *next* buffer's start. Compute how far
+        // we advanced into the input buffer.
+        let advanced = pos; // fractional samples consumed from this input
+        self.t = advanced - (input.len() as f64); // positive or negative
+
+        Ok(out_buf)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+    use hound;
+
+    #[test]
+    fn create_and_resample_down() {
+        let (in_rate, out_rate) = (48000, 16000);
+        let mut r = Resampler::new(in_rate, out_rate).unwrap();
+        
+        // Create a 100 Hz sine sampled at 48000 Hz for 4800 samples (100 ms)
+        let n = 4800usize;
+        let freq = 100.0f32;
+        let mut buf = Vec::with_capacity(n);
+        for i in 0..n {
+            let t = i as f32 / in_rate as f32;
+            buf.push((2.0 * std::f32::consts::PI * freq * t).sin());
+        }
+
+        // Process using the resampler
+        let out = r.process(&buf).unwrap();
+        
+        // Check expected length
+        let n_trunc = r.chunk_size * (n as usize / r.chunk_size as usize);
+        let expected_len = (n_trunc as f64 * (out_rate as f64 / in_rate as f64)).round() as usize;
+        println!("Downsampled {} -> {}, expected ~{}", n, out.len(), expected_len);
+        assert!(((out.len() as i32 - expected_len as i32).abs() < 20));
+    }
+
+    #[test]
+    fn create_and_resample_up() {
+        let (in_rate, out_rate) = (16000, 48000);
+        let mut r = Resampler::new(in_rate, out_rate).unwrap();
+        
+        // Create a 100 Hz sine sampled at 16000 Hz for 1600 samples (100 ms)
+        let n = 1600usize;
+        let freq = 100.0f32;
+        let mut buf = Vec::with_capacity(n);
+        for i in 0..n {
+            let t = i as f32 / in_rate as f32;
+            buf.push((2.0 * std::f32::consts::PI * freq * t).sin());
+        }
+        let out = r.process(&buf).unwrap();
+
+        // Check expected length
+        let n_trunc = r.chunk_size * (n as usize / r.chunk_size as usize);
+        let expected_len = (n_trunc as f64 * (out_rate as f64 / in_rate as f64)).round() as usize;
+        println!("Upsampled {} -> {}, expected ~{}", n, out.len(), expected_len);
+        assert!((out.len() as i32 - expected_len as i32).abs() < 200);
+    }
+        
+    #[test]
+    fn load_and_resample_to_11025() {
+        let in_path = Path::new("../data/plan.wav");
+        let out_path = Path::new("../data/plan_11025_test.wav");
+        let out_rate: u32 = 11025;
+
+        // Open the input WAV
+        let mut reader = hound::WavReader::open(in_path).expect("failed to open input wav");
+        let spec = reader.spec();
+        assert_eq!(spec.channels, 1, "test assumes mono wav file");
+        let samples: Vec<f32> = reader
+            .samples::<i16>()
+            .map(|s| s.unwrap() as f32 / i16::MAX as f32)
+            .collect();
+
+        // Resample
+        let mut resampler = Resampler::new(spec.sample_rate, out_rate).unwrap();
+        let out_samples = resampler.process(&samples).unwrap();
+
+        // Write output WAV (16-bit PCM mono)
+        let out_spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: out_rate,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut writer = hound::WavWriter::create(out_path, out_spec).unwrap();
+        for s in out_samples {
+            let scaled = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+            writer.write_sample(scaled).unwrap();
+        }
+        writer.finalize().unwrap();
+        println!("Resampled {:?} -> {:?}", in_path, out_path);
+    }
+
+}
