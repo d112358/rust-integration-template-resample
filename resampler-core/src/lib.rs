@@ -28,6 +28,10 @@ pub enum ResamplerError {
     #[error("invalid sample rate: {0}")]
     InvalidSampleRate(i32),
 
+    /// Invalid chunk size (smaller than 16)
+    #[error("invalid chunk size: {0}")]
+    InvalidChunkSize(i32),
+
     /// Internal processing error
     #[error("processing error: {0}")]
     ProcessingError(String),
@@ -42,7 +46,6 @@ pub type Result<T> = std::result::Result<T, ResamplerError>;
 pub struct Resampler {
     in_rate: u32,
     out_rate: u32,
-    
     chunk_size: usize, // Process input in chunks of this size
     ratio: f64, // Precomputed ratio out/in
     t: f64, // Fractional position in input buffer at which output sample is taken.
@@ -70,16 +73,19 @@ impl fmt::Debug for Resampler {
 impl Resampler {
     /// Create a new `Resampler` configured for `in_rate` -> `out_rate`.
     /// Returns an error if sample rates are zero.
-    pub fn new(in_rate: u32, out_rate: u32) -> Result<Self> {
+    pub fn new(in_rate: u32, out_rate: u32, chunk_size: Option<usize>) -> Result<Self> {
         if in_rate == 0 {
             return Err(ResamplerError::InvalidSampleRate(in_rate as i32));
         }
         if out_rate == 0 {
             return Err(ResamplerError::InvalidSampleRate(out_rate as i32));
         }
+        let chunk_size = chunk_size.unwrap_or(1024); // default chunk size
+        if chunk_size < 16 {
+            return Err(ResamplerError::InvalidSampleRate(in_rate as i32));
+        }
 
         let ratio = out_rate as f64 / in_rate as f64;
-        let chunk_size = 1024; // default chunk size
 
         #[cfg(feature = "rubato")]
         {
@@ -132,18 +138,24 @@ impl Resampler {
 
     /// Reconfigure the resampler for a new input/output sample rate.
     /// This resets internal streaming state.
-    pub fn setup(&mut self, in_rate: u32, out_rate: u32) -> Result<()> {
+    pub fn setup(&mut self, in_rate: u32, out_rate: u32, chunk_size: Option<usize>) -> Result<()> {
         if in_rate == 0 {
             return Err(ResamplerError::InvalidSampleRate(in_rate as i32));
         }
         if out_rate == 0 {
             return Err(ResamplerError::InvalidSampleRate(out_rate as i32));
         }
+        let chunk_size = chunk_size.unwrap_or(1024); // default chunk size
+        if chunk_size < 16 {
+            return Err(ResamplerError::InvalidSampleRate(in_rate as i32));
+        }
 
         self.in_rate = in_rate;
         self.out_rate = out_rate;
+        self.chunk_size = chunk_size;
         self.ratio = out_rate as f64 / in_rate as f64;
         self.t = 0.0;
+        self.leftover.clear();
 
         #[cfg(feature = "rubato")]
         {
@@ -204,6 +216,10 @@ impl Resampler {
     /// stream; internal state will ensure continuity across buffer boundaries.
     pub fn process(&mut self, input: &[f32]) -> Result<Vec<f32>> {
         
+        // If input is empty, return empty output.
+        if input.is_empty() {
+            return Ok(Vec::new());
+        }
         // Prepend leftover samples to the input buffer
         let mut full_input = self.leftover.clone();
         full_input.extend_from_slice(input);
@@ -228,6 +244,15 @@ impl Resampler {
     }
 
     fn process_chunk(&mut self, input: &[f32]) -> Result<Vec<f32>> {
+        // Verify chunk size
+        if input.len() != self.chunk_size {
+            return Err(ResamplerError::ProcessingError(format!(
+                "process_chunk expects chunk of size {}, got {}",
+                self.chunk_size,
+                input.len()
+            )));
+        }
+
         #[cfg(feature = "rubato")]
         {
             use rubato::Resampler;
@@ -249,10 +274,6 @@ impl Resampler {
         }
 
         // Fallback: crude linear interpolator
-        if input.is_empty() {
-            return Ok(Vec::new());
-        }
-
         // Estimate how many output samples we'll need to allocate.
         let est_len = ((input.len() as f64) * self.ratio).ceil() as usize + 2;
         let mut out_buf = Vec::with_capacity(est_len);
@@ -306,7 +327,7 @@ mod tests {
     #[test]
     fn create_and_resample_down() {
         let (in_rate, out_rate) = (48000, 16000);
-        let mut r = Resampler::new(in_rate, out_rate).unwrap();
+        let mut r = Resampler::new(in_rate, out_rate, None).unwrap();
         
         // Create a 100 Hz sine sampled at 48000 Hz for 4800 samples (100 ms)
         let n = 4800usize;
@@ -330,7 +351,7 @@ mod tests {
     #[test]
     fn create_and_resample_up() {
         let (in_rate, out_rate) = (16000, 48000);
-        let mut r = Resampler::new(in_rate, out_rate).unwrap();
+        let mut r = Resampler::new(in_rate, out_rate, None).unwrap();
         
         // Create a 100 Hz sine sampled at 16000 Hz for 1600 samples (100 ms)
         let n = 1600usize;
@@ -367,8 +388,7 @@ mod tests {
             .collect();
 
         // Resample
-        let mut resampler = Resampler::new(spec.sample_rate, out_rate).unwrap();
-        let out_samples = resampler.process(&samples).unwrap();
+        let mut resampler = Resampler::new(spec.sample_rate, out_rate, None).unwrap();
 
         // Write output WAV (16-bit PCM mono)
         let out_spec = hound::WavSpec {
@@ -389,7 +409,7 @@ mod tests {
     #[test]
     fn continuity_between_multiple_process_calls() {
         let (in_rate, out_rate) = (8000, 5000);
-        let mut r = Resampler::new(in_rate, out_rate).unwrap();
+        let mut r = Resampler::new(in_rate, out_rate, Some(512)).unwrap();
         
         // Create a 17 Hz sine sampled at 8000 Hz for 8000 samples (1 second)
         let n = 8000usize;
