@@ -19,6 +19,4 @@ rubato = ["dep:rubato"]
 [dependencies]
 thiserror = "1"
 rubato = { version = "0.14", optional = true }
-
-[dev-dependencies]
 hound = "3"

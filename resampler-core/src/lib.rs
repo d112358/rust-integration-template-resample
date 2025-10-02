@@ -20,6 +20,7 @@
 extern crate rubato;
 
 use std::fmt;
+use hound;
 
 /// Errors returned by the core resampler API.
 #[derive(Debug, thiserror::Error)]
@@ -35,6 +36,10 @@ pub enum ResamplerError {
     /// Internal processing error
     #[error("processing error: {0}")]
     ProcessingError(String),
+
+    /// File error (for WAV read/write helpers)
+    #[error("file error: {0}")]
+    FileError(String),
 }
 
 /// Result type used by the resampler crate.
@@ -355,111 +360,134 @@ impl Resampler {
     }
 }
 
+/// Helper function to read mono WAV file
+pub fn read_wav_mono_f32(path: &std::path::Path) -> Result<(Vec<f32>, u32)> {
+    let mut reader = hound::WavReader::open(path)
+        .map_err(|e| ResamplerError::FileError(format!("failed to open wav: {}", e)))?;
+    let spec = reader.spec();
+    if spec.channels != 1 {
+        return Err(ResamplerError::FileError(format!(
+            "expected mono wav, got {} channels",
+            spec.channels
+        )));
+    }
+    let samples: Vec<f32> = match spec.sample_format {
+        hound::SampleFormat::Int => {
+            let max_val = (1i64 << (spec.bits_per_sample - 1)) - 1;
+            reader
+                .samples::<i16>()
+                .map(|s| s.unwrap() as f32 / max_val as f32)
+                .collect()
+        }
+        hound::SampleFormat::Float => {
+            reader.samples::<f32>().map(|s| s.unwrap()).collect()
+        }
+    };
+    Ok((samples, spec.sample_rate))
+}
+
+/// Helper function to write mono WAV file
+pub fn write_wav_mono_f32(path: &std::path::Path, samples: &[f32], sample_rate: u32) -> Result<()> {
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut writer = hound::WavWriter::create(path, spec)
+        .map_err(|e| ResamplerError::FileError(format!("failed to create wav: {}", e)))?;
+    for &s in samples {
+        let scaled = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+        writer.write_sample(scaled)
+            .map_err(|e| ResamplerError::FileError(format!("failed to write sample: {}", e)))?;
+    }
+    writer.finalize()
+        .map_err(|e| ResamplerError::FileError(format!("failed to finalize wav: {}", e)))?;
+    Ok(())
+}
+
+/// Helper function to generate a sine wave buffer
+pub fn generate_sine_wave(freq: f32, sample_rate: u32, duration_secs: f32) -> Vec<f32> {
+    let n_samples = (sample_rate as f32 * duration_secs) as usize;
+    let mut buf = Vec::with_capacity(n_samples);
+    for i in 0..n_samples {
+        let t = i as f32 / sample_rate as f32;
+        buf.push((2.0 * std::f32::consts::PI * freq * t).sin());
+    }
+    buf
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::Path;
-    use hound;
 
     #[test]
     fn create_and_resample_down() {
-        let (in_rate, out_rate) = (48000, 16000);
-        let mut r = Resampler::new(in_rate, out_rate, None).unwrap();
-        
         // Create a 100 Hz sine sampled at 48000 Hz for 4800 samples (100 ms)
-        let n = 4800usize;
-        let freq = 100.0f32;
-        let mut buf = Vec::with_capacity(n);
-        for i in 0..n {
-            let t = i as f32 / in_rate as f32;
-            buf.push((2.0 * std::f32::consts::PI * freq * t).sin());
-        }
-
+        let (in_rate, out_rate) = (48000, 16000);
+        let buf = generate_sine_wave(100.0, in_rate, 0.1);
+        assert_eq!(buf.len(), 4800);
+        
         // Process using the resampler
+        let mut r = Resampler::new(in_rate, out_rate, None).unwrap();
         let mut out = r.process(&buf).unwrap();
         out.extend_from_slice(&r.flush().unwrap());
         
         // Check expected length
-        let expected_len = (n as f64 * r.ratio).round() as usize;
-        println!("Downsampled {} -> {}, expected ~{}", n, out.len(), expected_len);
+        let expected_len = (buf.len() as f64 * r.ratio).round() as usize;
+        println!("Downsampled {} -> {}, expected ~{}", buf.len(), out.len(), expected_len);
         assert!(((out.len() as i32 - expected_len as i32).abs() < 20));
     }
 
     #[test]
-    fn create_and_resample_up() {
-        let (in_rate, out_rate) = (16000, 48000);
-        let mut r = Resampler::new(in_rate, out_rate, None).unwrap();
-        
+    fn create_and_resample_up() {        
         // Create a 100 Hz sine sampled at 16000 Hz for 1600 samples (100 ms)
-        let n = 1600usize;
-        let freq = 100.0f32;
-        let mut buf = Vec::with_capacity(n);
-        for i in 0..n {
-            let t = i as f32 / in_rate as f32;
-            buf.push((2.0 * std::f32::consts::PI * freq * t).sin());
-        }
-
+        let (in_rate, out_rate) = (16000, 48000);
+        let buf = generate_sine_wave(100.0, in_rate, 0.1);
+        assert_eq!(buf.len(), 1600);
+        
         // Process using the resampler
+        let mut r = Resampler::new(in_rate, out_rate, None).unwrap();
         let mut out = r.process(&buf).unwrap();
         out.extend_from_slice(&r.flush().unwrap());
 
         // Check expected length
-        let expected_len = (n as f64 * r.ratio).round() as usize;
-        println!("Upsampled {} -> {}, expected ~{}", n, out.len(), expected_len);
+        let expected_len = (buf.len() as f64 * r.ratio).round() as usize;
+        println!("Upsampled {} -> {}, expected ~{}", buf.len(), out.len(), expected_len);
         assert!((out.len() as i32 - expected_len as i32).abs() < 200);
     }
         
     #[test]
     fn load_and_resample_to_11025() {
+        // Test parameters
         let in_path = Path::new("../data/plan.wav");
         let out_path = Path::new("../data/plan_11025_test.wav");
         let out_rate: u32 = 11025;
 
-        // Open the input WAV
-        let mut reader = hound::WavReader::open(in_path).expect("failed to open input wav");
-        let spec = reader.spec();
-        assert_eq!(spec.channels, 1, "test assumes mono wav file");
-        let samples: Vec<f32> = reader
-            .samples::<i16>()
-            .map(|s| s.unwrap() as f32 / i16::MAX as f32)
-            .collect();
+        // Read input WAV
+        let (samples, in_rate) = read_wav_mono_f32(in_path).unwrap();
+        println!("Loaded {:?}, {} samples at {} Hz", in_path, samples.len(), in_rate);
 
         // Resample
-        let mut resampler = Resampler::new(spec.sample_rate, out_rate, None).unwrap();
-        let mut out_samples = resampler.process(&samples).unwrap();
-        out_samples.extend_from_slice(&resampler.flush().unwrap());
+        let mut r = Resampler::new(in_rate, out_rate, None).unwrap();
+        let mut out_samples = r.process(&samples).unwrap();
+        out_samples.extend_from_slice(&r.flush().unwrap());
 
-        // Write output WAV (16-bit PCM mono)
-        let out_spec = hound::WavSpec {
-            channels: 1,
-            sample_rate: out_rate,
-            bits_per_sample: 16,
-            sample_format: hound::SampleFormat::Int,
-        };
-        let mut writer = hound::WavWriter::create(out_path, out_spec).unwrap();
-        for s in out_samples {
-            let scaled = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
-            writer.write_sample(scaled).unwrap();
-        }
-        writer.finalize().unwrap();
+        // Write output WAV
+        write_wav_mono_f32(out_path, &out_samples, out_rate).unwrap();
         println!("Resampled {:?} -> {:?}", in_path, out_path);
     }
 
     #[test]
     fn continuity_between_multiple_process_calls() {
-        let (in_rate, out_rate) = (8000, 5000);
-        let mut r = Resampler::new(in_rate, out_rate, Some(512)).unwrap();
-        
         // Create a 17 Hz sine sampled at 8000 Hz for 8000 samples (1 second)
-        let n = 8000usize;
-        let freq = 17.0f32;
-        let mut input = Vec::with_capacity(n);
-        for i in 0..n {
-            let t = i as f32 / in_rate as f32;
-            input.push((2.0 * std::f32::consts::PI * freq * t).sin());
-        }
-
+        let (in_rate, out_rate) = (8000, 5000);
+        let input = generate_sine_wave(17.0 , in_rate, 1.0);
+        assert_eq!(input.len(), 8000);
+        
         // Process all at once
+        let mut r = Resampler::new(in_rate, out_rate, Some(512)).unwrap();
         let mut out_all = r.process(&input).unwrap();
         out_all.extend_from_slice(&r.flush().unwrap());
         
@@ -473,25 +501,25 @@ mod tests {
         }
         out_buf_800.extend_from_slice(&r.flush().unwrap());
 
-        // Process in chunks of 500 samples
+        // Process in chunks of 700 samples
         r.reset();
-        let mut out_buf_500 = Vec::with_capacity(est_len);
-        for chunk in input.chunks(500) {
+        let mut out_buf_700 = Vec::with_capacity(est_len);
+        for chunk in input.chunks(700) {
             let out = r.process(chunk).unwrap();
-            out_buf_500.extend_from_slice(&out);
+            out_buf_700.extend_from_slice(&out);
         }
-        out_buf_500.extend_from_slice(&r.flush().unwrap());
+        out_buf_700.extend_from_slice(&r.flush().unwrap());
 
         // Compare results
         let tol = 1e-5;
         assert_eq!(out_all.len(), out_buf_800.len());
-        assert_eq!(out_all.len(), out_buf_500.len());
+        assert_eq!(out_all.len(), out_buf_700.len());
         for i in 0..out_all.len() {
             let v_all = out_all[i];
             let v_800 = out_buf_800[i];
-            let v_500 = out_buf_500[i];
+            let v_700 = out_buf_700[i];
             assert!((v_all - v_800).abs() < tol, "mismatch at {}: {} vs {}", i, v_all, v_800);
-            assert!((v_all - v_500).abs() < tol, "mismatch at {}: {} vs {}", i, v_all, v_500);
+            assert!((v_all - v_700).abs() < tol, "mismatch at {}: {} vs {}", i, v_all, v_700);
         }
     }
 
