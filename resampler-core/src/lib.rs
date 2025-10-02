@@ -84,7 +84,7 @@ impl Resampler {
         if chunk_size < 16 {
             return Err(ResamplerError::InvalidSampleRate(in_rate as i32));
         }
-
+        
         let ratio = out_rate as f64 / in_rate as f64;
 
         #[cfg(feature = "rubato")]
@@ -149,7 +149,7 @@ impl Resampler {
         if chunk_size < 16 {
             return Err(ResamplerError::InvalidSampleRate(in_rate as i32));
         }
-
+        
         self.in_rate = in_rate;
         self.out_rate = out_rate;
         self.chunk_size = chunk_size;
@@ -243,6 +243,43 @@ impl Resampler {
         Ok(out_buf)
     }
 
+    /// Flush any leftover samples. This can be called after the final
+    /// call to `process` to ensure all input has been consumed.
+    /// Returns any remaining output samples.
+    pub fn flush(&mut self) -> Result<Vec<f32>> {
+        if self.leftover.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        // Estimate output size
+        let est_len = ((self.leftover.len() as f64) * self.ratio).ceil() as usize;
+
+        // If leftover is smaller than chunk size, pad with zeros.
+        let mut full_input = self.leftover.clone();
+        if full_input.len() < self.chunk_size {
+            let to_add = self.chunk_size - full_input.len();
+            full_input.extend(std::iter::repeat(0.0).take(to_add));
+        }
+
+        // Process and trim to estimated length
+        let output = self.process_chunk(&full_input)?;
+        let output = if output.len() > est_len {
+            output[..est_len].to_vec()
+        } else {
+            output
+        };
+
+        // Update state and return
+        self.leftover.clear();
+        self.t = 0.0;
+        Ok(output)
+    }
+
+    /// Process a single chunk of input samples. This is an internal helper.
+    /// The chunk should be of length chunk_size. If it's shorter, the partial
+    /// chunk is retained in `self.leftover` for the next call to `process`.
+    /// 
+    /// Returns the resampled output for this chunk.
     fn process_chunk(&mut self, input: &[f32]) -> Result<Vec<f32>> {
         // Verify chunk size
         if input.len() != self.chunk_size {
@@ -339,11 +376,11 @@ mod tests {
         }
 
         // Process using the resampler
-        let out = r.process(&buf).unwrap();
+        let mut out = r.process(&buf).unwrap();
+        out.extend_from_slice(&r.flush().unwrap());
         
         // Check expected length
-        let n_trunc = r.chunk_size * (n as usize / r.chunk_size as usize);
-        let expected_len = (n_trunc as f64 * (out_rate as f64 / in_rate as f64)).round() as usize;
+        let expected_len = (n as f64 * r.ratio).round() as usize;
         println!("Downsampled {} -> {}, expected ~{}", n, out.len(), expected_len);
         assert!(((out.len() as i32 - expected_len as i32).abs() < 20));
     }
@@ -363,11 +400,11 @@ mod tests {
         }
 
         // Process using the resampler
-        let out = r.process(&buf).unwrap();
+        let mut out = r.process(&buf).unwrap();
+        out.extend_from_slice(&r.flush().unwrap());
 
         // Check expected length
-        let n_trunc = r.chunk_size * (n as usize / r.chunk_size as usize);
-        let expected_len = (n_trunc as f64 * (out_rate as f64 / in_rate as f64)).round() as usize;
+        let expected_len = (n as f64 * r.ratio).round() as usize;
         println!("Upsampled {} -> {}, expected ~{}", n, out.len(), expected_len);
         assert!((out.len() as i32 - expected_len as i32).abs() < 200);
     }
@@ -389,6 +426,8 @@ mod tests {
 
         // Resample
         let mut resampler = Resampler::new(spec.sample_rate, out_rate, None).unwrap();
+        let mut out_samples = resampler.process(&samples).unwrap();
+        out_samples.extend_from_slice(&resampler.flush().unwrap());
 
         // Write output WAV (16-bit PCM mono)
         let out_spec = hound::WavSpec {
@@ -421,7 +460,8 @@ mod tests {
         }
 
         // Process all at once
-        let out_all = r.process(&input).unwrap();
+        let mut out_all = r.process(&input).unwrap();
+        out_all.extend_from_slice(&r.flush().unwrap());
         
         // Process in chunks of 800 samples
         r.reset();
@@ -431,6 +471,7 @@ mod tests {
             let out = r.process(chunk).unwrap();
             out_buf_800.extend_from_slice(&out);
         }
+        out_buf_800.extend_from_slice(&r.flush().unwrap());
 
         // Process in chunks of 500 samples
         r.reset();
@@ -439,6 +480,7 @@ mod tests {
             let out = r.process(chunk).unwrap();
             out_buf_500.extend_from_slice(&out);
         }
+        out_buf_500.extend_from_slice(&r.flush().unwrap());
 
         // Compare results
         let tol = 1e-5;
