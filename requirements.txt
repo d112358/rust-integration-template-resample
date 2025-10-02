@@ -1,0 +1,5 @@
+cffi==2.0.0
+maturin==1.9.4
+numpy==2.3.3
+pycparser==2.23
+soundfile==0.13.1
