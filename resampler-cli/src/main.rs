@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use clap::Parser;
+use anyhow::Context;
 use resampler_core::{Resampler, write_wav_mono_f32};
 mod audio;
 
@@ -15,30 +16,34 @@ struct Args {
 }
 
 /// Main entry point for the CLI application.
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // TODO: add error handling, e.g. using `anyhow` crate for simplicity
+fn main() -> anyhow::Result<()> {
     // TODO: Move WAV export to audio.rs
 
     // Parse arguments
     let args = Args::parse();
 
     // Load
-    let (in_samples, in_rate) = audio::load_audio_as_mono_f32(&args.input)?;
+    let (in_samples, in_rate) = audio::load_audio_as_mono_f32(&args.input)
+        .with_context(|| format!("Failed to load input file {:?}", args.input))?;
     println!("Loaded {} samples at {} Hz", in_samples.len(), in_rate);
     
     // Resample
-    let mut r = Resampler::new(in_rate, args.out_rate, None).unwrap();
-    let mut out_samples = r.process(&in_samples).unwrap();
-    out_samples.extend_from_slice(&r.flush().unwrap());
+    let mut resampler = Resampler::new(in_rate, args.out_rate, None)
+        .context("Failed to create resampler")?;
+    let mut out_samples = resampler
+        .process(&in_samples)
+        .context("Failed to process audio samples")?;
+    out_samples.extend_from_slice(
+        &resampler
+            .flush()
+            .context("Failed to flush remaining resampler samples")?,
+    );
+    println!("Resampled to {} samples at {} Hz", out_samples.len(), args.out_rate);
 
     // Save
-    write_wav_mono_f32(&args.output, &out_samples, args.out_rate).unwrap();
+    write_wav_mono_f32(&args.output, &out_samples, args.out_rate)
+        .with_context(|| format!("Failed to write output file {:?}", args.output))?;
     println!("Resampled {:?} -> {:?}", args.input, args.output);
-
-    // match resampler_core::convert_image(&args.input, &args.output) {
-    //     Ok(_) => println!("Converted {:?} -> {:?}", args.input, args.output),
-    //     Err(e) => eprintln!("Error: {}", e),
-    // }
 
     Ok(())
 }

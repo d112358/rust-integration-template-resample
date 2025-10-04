@@ -24,9 +24,9 @@
             "program": "${workspaceFolder}/target/debug/deps/resampler_cli-2f9dc987a32a659b.exe",
             "args": [],
             "cwd": "${workspaceFolder}/resampler-cli",
-            "preLaunchTask": "cargo test build: resampler-cli",
             "stopAtEntry": false,
-            "console": "integratedTerminal"
+            "console": "integratedTerminal",
+            "preLaunchTask": "cargo test build: resampler-cli",
         },
         {
             "name": "Debug: resampler-py",
@@ -38,7 +38,8 @@
             "args": [
                 "data/pug.jpg",
                 "data/pug_converted_py.png"
-            ]
+            ],
+            "preLaunchTask": "Dev build: resampler-py"
         },
         {
             "name": "Debug: resampler-ffi",
@@ -50,7 +51,8 @@
             "args": [
                 "data/pug.jpg",
                 "data/pug_converted_ffi.png"
-            ]
+            ],
+            "preLaunchTask": "Dev build: resampler-ffi"
         },
         {
             "name": "Debug: resampler-cli (Windows)",
@@ -58,12 +60,14 @@
             "request": "launch",
             "program": "${workspaceRoot}/target/debug/resampler-cli.exe",
             "args": [
-                "data/pug.jpg",
-                "data/pug_converted_cli.png"
+                "data/plan.wav",
+                "data/plan_11025_cli.wav",
+                "11025"
             ],
             "cwd": "${workspaceRoot}",
             "stopAtEntry": false,
-            "console": "integratedTerminal"
+            "console": "integratedTerminal",
+            "preLaunchTask":"Dev build: resampler-cli",
         },
         {
             "name": "Release: resampler-cli (Windows)",
@@ -71,12 +75,14 @@
             "request": "launch",
             "program": "${workspaceRoot}/target/release/resampler-cli.exe",
             "args": [
-                "data/pug.jpg",
-                "data/pug_converted_cli.png"
+                "data/plan.wav",
+                "data/plan_11025_cli.wav",
+                "11025"
             ],
             "cwd": "${workspaceRoot}",
             "stopAtEntry": false,
-            "console": "integratedTerminal"
+            "console": "integratedTerminal",
+            "preLaunchTask": "Release build: resampler-cli"
         },
         {
             "name": "Debug: resampler-cli (Linux)",
@@ -87,7 +93,8 @@
                 "data/pug.jpg",
                 "data/pug_converted_cli.png"
             ],
-            "cwd": "${workspaceFolder}"
+            "cwd": "${workspaceFolder}",
+            "preLaunchTask":"Dev build: resampler-cli",
         },
         {
             "name": "Release: resampler-cli (Linux)",
@@ -98,7 +105,8 @@
                 "data/pug.jpg",
                 "data/pug_converted_cli.png"
             ],
-            "cwd": "${workspaceFolder}"
+            "cwd": "${workspaceFolder}",
+            "preLaunchTask": "Release build: resampler-cli"
         },
     ]
 }
