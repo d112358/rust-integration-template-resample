@@ -1,0 +1,29 @@
+[package]
+name = "resampler-cli"
+version = "0.1.0"
+edition = "2021"
+authors = ["Your Name <you@example.com>"]
+description = "Command-line interface for the resampler template project."
+license = "MIT OR Apache-2.0"
+
+# This is a binary crate (with src/main.rs)
+[[bin]]
+name = "resampler-cli"
+path = "src/main.rs"
+
+[dependencies]
+# Error handling
+anyhow = "1.0"
+thiserror = "1.0"
+
+# Audio decoding and format handling
+symphonia = { version = "0.5", features = ["aac", "mp3", "flac", "wav", "vorbis"] }
+
+# Your core crate providing the resampling logic
+resampler-core = { path = "../resampler-core" }
+clap = { version = "4", features = ["derive"] }
+indicatif = "0.17"
+
+[dev-dependencies]
+# Useful for testing and generating temporary output
+tempfile = "3.10"

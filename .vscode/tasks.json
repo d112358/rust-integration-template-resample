@@ -1,0 +1,160 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "Dev build: all crates",
+            "detail": "cargo build --workspace",
+            "type": "cargo",
+            "command": "build",
+            "problemMatcher": [
+                "$rustc"
+            ],
+            "group": "build",
+            "args": [
+                "--workspace"
+            ]
+        },
+        {
+            "label": "Release build: all crates",
+            "detail": "cargo build --release --workspace",
+            "type": "cargo",
+            "command": "build",
+            "problemMatcher": [
+                "$rustc"
+            ],
+            "group": "build",
+            "args": [
+                "--release",
+                "--workspace"
+            ]
+        },
+        {
+            "label": "Dev build: resampler-core",
+            "detail": "cargo build",
+            "type": "cargo",
+            "command": "build",
+            "problemMatcher": [
+                "$rustc"
+            ],
+            "group": "build",
+            "options": {
+                "cwd": "${workspaceRoot}/resampler-core"
+            },
+            "args": []
+        },
+        {
+            "label": "Release build: resampler-core",
+            "detail": "cargo build --release",
+            "type": "cargo",
+            "command": "build",
+            "problemMatcher": [
+                "$rustc"
+            ],
+            "group": "build",
+            "options": {
+                "cwd": "${workspaceRoot}/resampler-core"
+            },
+            "args": [
+                "--release"
+            ]
+        },
+        {
+            "label": "Dev build: resampler-cli",
+            "detail": "cargo build",
+            "type": "cargo",
+            "command": "build",
+            "problemMatcher": [
+                "$rustc"
+            ],
+            "group": "build",
+            "options": {
+                "cwd": "${workspaceRoot}/resampler-cli"
+            },
+            "args": []
+        },
+        {
+            "label": "Release build: resampler-cli",
+            "detail": "cargo build --release",
+            "type": "cargo",
+            "command": "build",
+            "problemMatcher": [
+                "$rustc"
+            ],
+            "group": "build",
+            "options": {
+                "cwd": "${workspaceRoot}/resampler-cli"
+            },
+            "args": [
+                "--release"
+            ]
+        },
+        {
+            "label": "Dev build: resampler-ffi",
+            "detail": "cargo build",
+            "type": "cargo",
+            "command": "build",
+            "problemMatcher": [
+                "$rustc"
+            ],
+            "group": "build",
+            "options": {
+                "cwd": "${workspaceRoot}/resampler-ffi"
+            },
+            "args": []
+        },
+        {
+            "label": "Release build: resampler-ffi",
+            "detail": "cargo build --release",
+            "type": "cargo",
+            "command": "build",
+            "problemMatcher": [
+                "$rustc"
+            ],
+            "group": "build",
+            "options": {
+                "cwd": "${workspaceRoot}/resampler-ffi"
+            },
+            "args": [
+                "--release"
+            ]
+        },
+        {
+            "label": "Dev build: resampler-py",
+            "detail": "(.venv) maturin develop",
+            "type": "shell",
+            "command": "..\\.venv\\Scripts\\activate && maturin develop",
+            "group": "build",
+            "options": {
+                "cwd": "${workspaceRoot}/resampler-py"
+            }
+        },
+        {
+            "label": "Release build: resampler-py",
+            "detail": "(.venv) maturin develop --release",
+            "type": "shell",
+            "command": "..\\.venv\\Scripts\\activate && maturin develop --release",
+            "group": "build",
+            "options": {
+                "cwd": "${workspaceRoot}/resampler-py"
+            }
+        },
+        {
+            "label": "cargo build",
+            "type": "cargo",
+            "command": "build",
+            "problemMatcher": [
+                "$rustc"
+            ],
+            "group": "build",
+        },
+        {
+            "label": "cargo test build: resampler-cli",
+            "type": "shell",
+            "command": "cargo test --no-run",
+            "problemMatcher": ["$rustc"],
+            "options": {
+                "cwd": "${workspaceRoot}/resampler-cli"
+            }
+        }
+    ]
+}
