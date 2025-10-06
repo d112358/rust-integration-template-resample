@@ -8,15 +8,15 @@
 //! It always returns normalized single-channel f32 samples and a sample rate,
 //! which can then be passed directly to the core resampler.
 
-use std::fs::File;
 use std::path::Path;
-
+use std::fs::File;
 use symphonia::core::audio::{AudioBuffer, AudioBufferRef, Signal};
 use symphonia::core::codecs::DecoderOptions;
 use symphonia::core::formats::FormatOptions;
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use symphonia::default::{get_codecs, get_probe};
+use hound;
 use thiserror::Error;
 
 /// Errors that may occur while loading or decoding audio input.
@@ -29,6 +29,14 @@ pub enum AudioError {
     /// Error reported by the Symphonia decoder.
     #[error("decoder error: {0}")]
     Symphonia(#[from] symphonia::core::errors::Error),
+
+    /// Error reported by Hound.
+    #[error("Hound error: {0}")]
+    Hound(#[from] hound::Error),
+
+    /// Invalid parameters were passed to an audio processing function.
+    #[error("invalid parameters")]
+    ParamError(String),
 
     /// No decodable audio track was found.
     #[error("no audio tracks found in file")]
@@ -122,11 +130,64 @@ where
     }
 }
 
+/// Write f32 samples in [-1.0, 1.0] to a 16-bit PCM WAV file.
+/// 
+/// - `samples`: audio data (interleaved if stereo).
+/// - `channels`: either 1 (mono) or 2 (stereo).
+/// - `sample_rate`: sampling rate in Hz.
+/// 
+/// If stereo, samples are expected as interleaved `[L, R, L, R, ...]`.
+pub fn write_wav_f32(path: &Path, samples: &[f32], sample_rate: u32, channels: u8) -> Result<(), AudioError> {
+    if channels == 0 || channels > 2 {
+        return Err(AudioError::ParamError(format!(
+            "unsupported number of channels: {} (only 1 or 2 supported)",
+            channels
+        )));
+    }
+
+    if channels == 2 && samples.len() % 2 != 0 {
+        return Err(AudioError::ParamError(
+            "stereo samples must have even length (interleaved L/R)".to_string(),
+        ));
+    }
+
+    // Configure WAV writer.
+    let spec = hound::WavSpec {
+        channels: channels as u16,
+        sample_rate,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    
+    // Initialize writer.
+    let mut writer = hound::WavWriter::create(path, spec)
+        .map_err(AudioError::Hound)?;
+
+    // Write samples
+    for &s in samples {
+        let scaled = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+        writer.write_sample(scaled)
+            .map_err(AudioError::Hound)?;
+    }
+    writer.finalize()
+        .map_err(AudioError::Hound)?;
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
+
+    /// Generate a sine wave buffer (mono).
+    fn generate_sine(freq: f32, sr: u32, duration: f32) -> Vec<f32> {
+        let n = (sr as f32 * duration) as usize;
+        (0..n)
+            .map(|i| (2.0 * std::f32::consts::PI * freq * i as f32 / sr as f32).sin())
+            .collect()
+    }
 
     /// Compare all audio variants generated from `plan.wav` using
     /// the Python script. Ensures consistent decoding and downmixing.
@@ -216,5 +277,71 @@ mod tests {
                 fname, samples.len(), max_diff, tol
             );
         }
+    }
+    
+    #[test]
+    fn write_and_read_mono_stereo_roundtrip() {
+        let sr = 44100;
+        let freq = 440.0;
+        let duration = 0.1; // 100 ms test tone
+        let mono_gen = generate_sine(freq, sr, duration);
+
+        let tmpdir = PathBuf::from("../data/temp");
+        fs::create_dir_all(&tmpdir).unwrap();
+
+        let mono_path = tmpdir.join("sine_mono.wav");
+        let stereo_path = tmpdir.join("sine_stereo.wav");
+
+        // --- write mono ---
+        write_wav_f32(&mono_path, &mono_gen, sr, 1).expect("write mono failed");
+        assert!(mono_path.exists());
+
+        // --- write stereo (duplicate L/R) ---
+        let mut stereo_interleaved = Vec::with_capacity(mono_gen.len() * 2);
+        for &s in &mono_gen {
+            stereo_interleaved.push(s);
+            stereo_interleaved.push(s);
+        }
+        write_wav_f32(&stereo_path, &stereo_interleaved, sr, 2)
+            .expect("write stereo failed");
+        assert!(stereo_path.exists());
+
+        // --- read both back ---
+        let (mono_read, sr1) = load_audio_as_mono_f32(&mono_path).expect("read mono failed");
+        let (stereo_read, sr2) = load_audio_as_mono_f32(&stereo_path).expect("read stereo failed");
+
+        assert_eq!(sr1, sr);
+        assert_eq!(sr2, sr);
+        assert_eq!(mono_read.len(), mono_gen.len());
+        assert_eq!(stereo_read.len(), mono_gen.len());
+
+        // --- compare samples ---
+        let tol = 1e-4;
+        for i in 0..mono_read.len() {
+            let diff_mono = (mono_read[i] - mono_gen[i]).abs();
+            let diff_stereo = (stereo_read[i] - mono_gen[i]).abs();
+            assert!(
+                diff_mono < tol,
+                "sample mismatch at {}: generated={} read(mono)={} (diff {})",
+                i,
+                mono_gen[i],
+                mono_read[i],
+                diff_mono
+            );
+            assert!(
+                diff_stereo < tol,
+                "sample mismatch at {}: generated={} read(stereo)={} (diff {})",
+                i,
+                mono_gen[i],
+                stereo_read[i],
+                diff_stereo
+            );
+        }
+
+        println!(
+            "✓ Mono/stereo roundtrip test passed with {} samples @ {} Hz",
+            mono_read.len(),
+            sr
+        );
     }
 }

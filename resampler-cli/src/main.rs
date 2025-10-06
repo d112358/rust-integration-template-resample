@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use clap::Parser;
 use anyhow::Context;
-use resampler_core::{Resampler, write_wav_mono_f32};
+use resampler_core::Resampler;
 mod audio;
 
 #[derive(Parser)]
@@ -17,8 +17,6 @@ struct Args {
 
 /// Main entry point for the CLI application.
 fn main() -> anyhow::Result<()> {
-    // TODO: Move WAV export to audio.rs
-
     // Parse arguments
     let args = Args::parse();
 
@@ -41,7 +39,7 @@ fn main() -> anyhow::Result<()> {
     println!("Resampled to {} samples at {} Hz", out_samples.len(), args.out_rate);
 
     // Save
-    write_wav_mono_f32(&args.output, &out_samples, args.out_rate)
+    audio::write_wav_f32(&args.output, &out_samples, args.out_rate, 1)
         .with_context(|| format!("Failed to write output file {:?}", args.output))?;
     println!("Resampled {:?} -> {:?}", args.input, args.output);
 

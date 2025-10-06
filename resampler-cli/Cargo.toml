@@ -18,6 +18,7 @@ thiserror = "1.0"
 
 # Audio decoding and format handling
 symphonia = { version = "0.5", features = ["aac", "mp3", "flac", "wav", "vorbis"] }
+hound = "3"
 
 # Your core crate providing the resampling logic
 resampler-core = { path = "../resampler-core" }

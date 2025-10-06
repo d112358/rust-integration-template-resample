@@ -20,7 +20,6 @@
 extern crate rubato;
 
 use std::fmt;
-use hound;
 
 /// Errors returned by the core resampler API.
 #[derive(Debug, thiserror::Error)]
@@ -237,7 +236,6 @@ impl Resampler {
         // Process in chunks
         self.leftover.clear();
         for chunk in full_input.chunks(self.chunk_size) {
-            // TODO: Add flush mechanism
             if chunk.len() >= self.chunk_size {
                 let output = self.process_chunk(chunk)?;
                 out_buf.extend_from_slice(&output);
@@ -361,174 +359,69 @@ impl Resampler {
     }
 }
 
-/// Helper function to read WAV file into f32 samples in [-1.0, 1.0].
-/// Supports mono or stereo input:
-/// - mono → returned as-is
-/// - stereo → averaged down to mono
-/// Supports 8, 16, 24, 32-bit integer PCM and 32-bit float PCM.
-pub fn read_wav_mono_f32(path: &std::path::Path) -> Result<(Vec<f32>, u32)> {
-    let mut reader = hound::WavReader::open(path)
-        .map_err(|e| ResamplerError::FileError(format!("failed to open wav: {}", e)))?;
-    let spec = reader.spec();
-
-    if spec.channels != 1 && spec.channels != 2 {
-        return Err(ResamplerError::FileError(format!(
-            "unsupported channel count: {}, only mono or stereo supported",
-            spec.channels
-        )));
-    }
-
-    // Helper closure to fold stereo → mono
-    let stereo_fold = |samples: Vec<(f32, f32)>| -> Vec<f32> {
-        samples.into_iter().map(|(l, r)| 0.5 * (l + r)).collect()
-    };
-
-    let samples: Vec<f32> = match spec.sample_format {
-        hound::SampleFormat::Int => {
-            match spec.bits_per_sample {
-                8 => {
-                    if spec.channels == 1 {
-                        reader
-                            .samples::<i8>()
-                            .map(|s| s.unwrap() as f32 / 128.0)
-                            .collect()
-                    } else {
-                        let capacity = reader.len() as usize / 2;
-                        let mut it = reader.samples::<i8>();
-                        let mut v = Vec::with_capacity(capacity);
-                        while let (Some(Ok(l)), Some(Ok(r))) = (it.next(), it.next()) {
-                            v.push((l as f32 / 128.0, r as f32 / 128.0));
-                        }
-                        stereo_fold(v)
-                    }
-                }
-                16 => {
-                    if spec.channels == 1 {
-                        reader
-                            .samples::<i16>()
-                            .map(|s| s.unwrap() as f32 / i16::MAX as f32)
-                            .collect()
-                    } else {
-                        let capacity = reader.len() as usize / 2;
-                        let mut it = reader.samples::<i16>();
-                        let mut v = Vec::with_capacity(capacity);
-                        while let (Some(Ok(l)), Some(Ok(r))) = (it.next(), it.next()) {
-                            v.push((l as f32 / i16::MAX as f32, r as f32 / i16::MAX as f32));
-                        }
-                        stereo_fold(v)
-                    }
-                }
-                24 => {
-                    if spec.channels == 1 {
-                        reader
-                            .samples::<i32>() // hound promotes 24-bit to i32
-                            .map(|s| s.unwrap() as f32 / (1 << 23) as f32)
-                            .collect()
-                    } else {
-                        let capacity = reader.len() as usize / 2;
-                        let mut it = reader.samples::<i32>();
-                        let mut v = Vec::with_capacity(capacity);
-                        while let (Some(Ok(l)), Some(Ok(r))) = (it.next(), it.next()) {
-                            v.push((
-                                l as f32 / (1 << 23) as f32,
-                                r as f32 / (1 << 23) as f32,
-                            ));
-                        }
-                        stereo_fold(v)
-                    }
-                }
-                32 => {
-                    if spec.channels == 1 {
-                        reader
-                            .samples::<i32>()
-                            .map(|s| s.unwrap() as f32 / i32::MAX as f32)
-                            .collect()
-                    } else {
-                        let capacity = reader.len() as usize / 2;
-                        let mut it = reader.samples::<i32>();
-                        let mut v = Vec::with_capacity(capacity);
-                        while let (Some(Ok(l)), Some(Ok(r))) = (it.next(), it.next()) {
-                            v.push((
-                                l as f32 / i32::MAX as f32,
-                                r as f32 / i32::MAX as f32,
-                            ));
-                        }
-                        stereo_fold(v)
-                    }
-                }
-                other => {
-                    return Err(ResamplerError::FileError(format!(
-                        "unsupported integer bits_per_sample: {}",
-                        other
-                    )));
-                }
-            }
-        }
-        hound::SampleFormat::Float => {
-            if spec.bits_per_sample != 32 {
-                return Err(ResamplerError::FileError(format!(
-                    "unsupported float bits_per_sample: {}",
-                    spec.bits_per_sample
-                )));
-            }
-            if spec.channels == 1 {
-                reader.samples::<f32>().map(|s| s.unwrap()).collect()
-            } else {
-                let capacity = reader.len() as usize / 2;
-                let mut it = reader.samples::<f32>();
-                let mut v = Vec::with_capacity(capacity);
-                while let (Some(Ok(l)), Some(Ok(r))) = (it.next(), it.next()) {
-                    v.push((l, r));
-                }
-                stereo_fold(v)
-            }
-        }
-    };
-
-    Ok((samples, spec.sample_rate))
-}
-
-/// Helper function to write mono WAV file
-pub fn write_wav_mono_f32(path: &std::path::Path, samples: &[f32], sample_rate: u32) -> Result<()> {
-    let spec = hound::WavSpec {
-        channels: 1,
-        sample_rate,
-        bits_per_sample: 16,
-        sample_format: hound::SampleFormat::Int,
-    };
-    let mut writer = hound::WavWriter::create(path, spec)
-        .map_err(|e| ResamplerError::FileError(format!("failed to create wav: {}", e)))?;
-    for &s in samples {
-        let scaled = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
-        writer.write_sample(scaled)
-            .map_err(|e| ResamplerError::FileError(format!("failed to write sample: {}", e)))?;
-    }
-    writer.finalize()
-        .map_err(|e| ResamplerError::FileError(format!("failed to finalize wav: {}", e)))?;
-    Ok(())
-}
-
-/// Helper function to generate a sine wave buffer
-pub fn generate_sine_wave(freq: f32, sample_rate: u32, duration_secs: f32) -> Vec<f32> {
-    let n_samples = (sample_rate as f32 * duration_secs) as usize;
-    let mut buf = Vec::with_capacity(n_samples);
-    for i in 0..n_samples {
-        let t = i as f32 / sample_rate as f32;
-        buf.push((2.0 * std::f32::consts::PI * freq * t).sin());
-    }
-    buf
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::Path;
+    use hound;
+
+    /// Generate a sine wave buffer (mono).
+    fn generate_sine(freq: f32, sr: u32, duration: f32) -> Vec<f32> {
+        let n = (sr as f32 * duration) as usize;
+        (0..n)
+            .map(|i| (2.0 * std::f32::consts::PI * freq * i as f32 / sr as f32).sin())
+            .collect()
+    }
+
+    /// Write mono WAV file
+    pub fn write_wav_mono_f32(path: &std::path::Path, samples: &[f32], sample_rate: u32) -> Result<()> {
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut writer = hound::WavWriter::create(path, spec)
+            .map_err(|e| ResamplerError::FileError(format!("failed to create wav: {}", e)))?;
+        for &s in samples {
+            let scaled = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+            writer.write_sample(scaled)
+                .map_err(|e| ResamplerError::FileError(format!("failed to write sample: {}", e)))?;
+        }
+        writer.finalize()
+            .map_err(|e| ResamplerError::FileError(format!("failed to finalize wav: {}", e)))?;
+        Ok(())
+    }
+
+    /// Read mono WAV file with 16s samples into f32 samples in [-1.0, 1.0].
+    pub fn read_wav_mono_f32(path: &std::path::Path) -> Result<(Vec<f32>, u32)> {
+        let mut reader = hound::WavReader::open(path)
+            .map_err(|e| ResamplerError::FileError(format!("failed to open wav: {}", e)))?;
+        let spec = reader.spec();
+
+        if spec.channels != 1 {
+            return Err(ResamplerError::FileError(format!("unsupported channel count: {}", spec.channels)));
+        }
+        if spec.sample_format != hound::SampleFormat::Int {
+            return Err(ResamplerError::FileError(format!("unsupported sample format: {:?}", spec.sample_format)));
+        }
+        if spec.bits_per_sample != 16 {
+            return Err(ResamplerError::FileError(format!("unsupported bits_per_sample: {}", spec.bits_per_sample)));
+        }
+
+        let samples: Vec<f32> = reader
+            .samples::<i16>()
+            .map(|s| s.unwrap() as f32 / i16::MAX as f32)
+            .collect();
+
+        Ok((samples, spec.sample_rate))
+    }
 
     #[test]
     fn create_and_resample_down() {
         // Create a 100 Hz sine sampled at 48000 Hz for 4800 samples (100 ms)
         let (in_rate, out_rate) = (48000, 16000);
-        let buf = generate_sine_wave(100.0, in_rate, 0.1);
+        let buf = generate_sine(100.0, in_rate, 0.1);
         assert_eq!(buf.len(), 4800);
         
         // Process using the resampler
@@ -546,7 +439,7 @@ mod tests {
     fn create_and_resample_up() {        
         // Create a 100 Hz sine sampled at 16000 Hz for 1600 samples (100 ms)
         let (in_rate, out_rate) = (16000, 48000);
-        let buf = generate_sine_wave(100.0, in_rate, 0.1);
+        let buf = generate_sine(100.0, in_rate, 0.1);
         assert_eq!(buf.len(), 1600);
         
         // Process using the resampler
@@ -585,7 +478,7 @@ mod tests {
     fn continuity_between_multiple_process_calls() {
         // Create a 17 Hz sine sampled at 8000 Hz for 8000 samples (1 second)
         let (in_rate, out_rate) = (8000, 5000);
-        let input = generate_sine_wave(17.0 , in_rate, 1.0);
+        let input = generate_sine(17.0 , in_rate, 1.0);
         assert_eq!(input.len(), 8000);
         
         // Process all at once
@@ -622,58 +515,6 @@ mod tests {
             let v_700 = out_buf_700[i];
             assert!((v_all - v_800).abs() < tol, "mismatch at {}: {} vs {}", i, v_all, v_800);
             assert!((v_all - v_700).abs() < tol, "mismatch at {}: {} vs {}", i, v_all, v_700);
-        }
-    }
-
-    #[test]
-    fn load_all_wav_variants_and_compare() {
-        use std::fs;
-        use std::path::Path;
-
-        let base_path = Path::new("../data/plan.wav");
-        let (baseline, sr) = read_wav_mono_f32(base_path).unwrap();
-        assert!(!baseline.is_empty());
-
-        let test_dir = Path::new("../data/wav_variants");
-        assert!(test_dir.exists(), "wav_variants directory missing, run gen_wav_variants.py first");
-
-        // Collect all files matching plan_* pattern
-        let mut entries: Vec<_> = fs::read_dir(test_dir)
-            .unwrap()
-            .filter_map(|e| e.ok())
-            .map(|e| e.path())
-            .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with("plan_"))
-            .collect();
-
-        entries.sort();
-
-        for path in entries {
-            let filename = path.file_name().unwrap().to_string_lossy();
-            println!("Testing {:?}", filename);
-
-            let (samples, rate) = read_wav_mono_f32(&path).unwrap();
-            assert_eq!(rate, sr, "Sample rate mismatch for {:?}", filename);
-
-            // All should have the same number of *frames* as baseline
-            assert_eq!(samples.len(), baseline.len(), "Length mismatch for {:?}", filename);
-
-            // Compare samples with tolerance (higher for 8-bit/24-bit due to quantization)
-            let tol = if filename.contains("8bit") {
-                0.05
-            } else if filename.contains("24bit") {
-                1e-3
-            } else {
-                1e-4
-            };
-
-            for (i, (&a, &b)) in baseline.iter().zip(samples.iter()).enumerate() {
-                if (a - b).abs() > tol {
-                    panic!(
-                        "Sample mismatch in {:?} at index {}: baseline={} vs read={} (tol={})",
-                        filename, i, a, b, tol
-                    );
-                }
-            }
         }
     }
 
