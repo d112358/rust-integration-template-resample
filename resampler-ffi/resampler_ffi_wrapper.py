@@ -2,20 +2,27 @@
 resampler_ffi_wrapper.py
 
 High-level Python wrapper around the `resampler-ffi` shared library
-using ctypes. Provides:
+using ctypes.
 
+Single-buffer processing:
     with Resampler(in_rate, out_rate) as r:
         out = r.process(samples)
         out += r.flush()
+        
+Streaming processing via an iterable of chunks:
+    with Resampler(in_rate, out_rate) as r:
+        for out_chunk in r.process_stream(chunk_iterable):
+            sink.write(out_chunk)
+        final = r.flush()
 
 All FFI resources (handles, error strings) are safely freed
 when the object is closed or when the context exits.
 """
+from typing import Iterable, Generator, Optional
 import ctypes
 from pathlib import Path
 import sys
 import numpy as np
-import soundfile as sf
 
 # ---- Load the shared library ----
 if sys.platform.startswith("win"):
@@ -87,10 +94,16 @@ class Resampler:
     """
     Python wrapper for the FFI resampler.
 
-    Usage:
+    Usage (single buffer):
         with Resampler(in_rate=48000, out_rate=16000) as r:
             out = r.process(samples)
             out += r.flush()
+
+    Usage (streaming):
+        with Resampler(in_rate=48000, out_rate=16000) as r:
+            for out_chunk in r.process_stream(chunk_iterable):
+                sink.write(out_chunk)
+            final = r.flush()
     """
     def __init__(self, in_rate: int, out_rate: int, chunk_size: int = 0):
         self.in_rate = in_rate
@@ -139,7 +152,7 @@ class Resampler:
         _raise_on_error(rc, reason)
 
     def process(self, samples: np.ndarray) -> np.ndarray:
-        """Resample one chunk of float32 mono samples."""
+        """Resample one buffer of float32 mono samples."""
         if samples.dtype != np.float32:
             samples = samples.astype(np.float32)
         samples = np.ascontiguousarray(samples)
@@ -147,8 +160,6 @@ class Resampler:
         in_ptr = samples.ctypes.data_as(ctypes.POINTER(c_float))
         in_len = samples.size
 
-        # Conservative estimate for output length
-        # (in_len * 3 is more than enough for upsampling)
         est_out = int(np.ceil(in_len * (self.out_rate / self.in_rate))) + 64
         out_buf = (c_float * est_out)()
         out_len = c_size_t()
@@ -206,3 +217,21 @@ class Resampler:
 
         _raise_on_error(rc, reason)
         return np.frombuffer(out_buf, dtype=np.float32, count=out_len.value).copy()
+
+    def process_stream(
+        self, chunks: Iterable[np.ndarray], flush_at_end: bool = True
+    ) -> Generator[np.ndarray, None, Optional[np.ndarray]]:
+        """
+        Process an iterable of numpy arrays (e.g., chunks from a stream).
+
+        Example:
+            with Resampler(48000, 16000) as r:
+                for out_chunk in r.process_stream(read_audio_chunks()):
+                    sink.write(out_chunk)
+        """
+        for chunk in chunks:
+            yield self.process(chunk)
+        if flush_at_end:
+            remaining = self.flush()
+            if remaining.size > 0:
+                yield remaining
