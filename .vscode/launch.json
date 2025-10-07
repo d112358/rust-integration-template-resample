@@ -36,8 +36,9 @@
             "cwd": "${workspaceRoot}",
             "console": "integratedTerminal",
             "args": [
-                "data/pug.jpg",
-                "data/pug_converted_py.png"
+                "data/plan.wav",
+                "data/plan_11025_cli.wav",
+                "11025"
             ],
             "preLaunchTask": "Dev build: resampler-py"
         },
@@ -49,8 +50,9 @@
             "cwd": "${workspaceRoot}",
             "console": "integratedTerminal",
             "args": [
-                "data/pug.jpg",
-                "data/pug_converted_ffi.png"
+                "data/plan.wav",
+                "data/plan_11025_ffi.wav",
+                "11025"
             ],
             "preLaunchTask": "Dev build: resampler-ffi"
         },
@@ -90,8 +92,9 @@
             "request": "launch",
             "program": "${workspaceRoot}/target/debug/resampler-cli",
             "args": [
-                "data/pug.jpg",
-                "data/pug_converted_cli.png"
+                "data/plan.wav",
+                "data/plan_11025_cli.wav",
+                "11025"
             ],
             "cwd": "${workspaceFolder}",
             "preLaunchTask":"Dev build: resampler-cli",
@@ -102,8 +105,9 @@
             "request": "launch",
             "program": "${workspaceRoot}/target/release/resampler-cli",
             "args": [
-                "data/pug.jpg",
-                "data/pug_converted_cli.png"
+                "data/plan.wav",
+                "data/plan_11025_cli.wav",
+                "11025"
             ],
             "cwd": "${workspaceFolder}",
             "preLaunchTask": "Release build: resampler-cli"

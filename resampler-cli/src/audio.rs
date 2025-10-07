@@ -35,7 +35,7 @@ pub enum AudioError {
     Hound(#[from] hound::Error),
 
     /// Invalid parameters were passed to an audio processing function.
-    #[error("invalid parameters")]
+    #[error("invalid parameters: {0}")]
     ParamError(String),
 
     /// No decodable audio track was found.
@@ -101,6 +101,7 @@ fn collect_mono(buf: &AudioBuffer<f32>, dst: &mut Vec<f32>) {
         dst.extend_from_slice(buf.chan(0));
     } else {
         let frames = buf.frames();
+        dst.reserve(frames);
         for i in 0..frames {
             let mut sum = 0.0;
             for ch in 0..chans {

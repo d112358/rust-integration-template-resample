@@ -5,6 +5,7 @@ use resampler_core::Resampler;
 mod audio;
 
 #[derive(Parser)]
+#[command(author, version, about = "Resample an audio file using the core resampler crate.")]
 struct Args {
     /// Input file path
     input: PathBuf,
